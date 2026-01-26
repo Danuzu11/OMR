@@ -232,7 +232,7 @@ class OMRProcessor:
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=600,  # 10 minutos máximo
+                timeout=1800,  # 30 minutos máximo (aumentado para laptops más lentas)
                 cwd=str(Path.cwd()),  # Directorio de trabajo actual
                 shell=False  # No usar shell en Windows para evitar problemas
             )
@@ -299,7 +299,7 @@ class OMRProcessor:
         except subprocess.TimeoutExpired:
             return {
                 "success": False,
-                "error": "Timeout: El procesamiento tardó más de 10 minutos",
+                "error": "Timeout: El procesamiento tardó más de 30 minutos",
                 "processing_time": time.time() - start_time
             }
         except Exception as e:

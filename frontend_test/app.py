@@ -57,6 +57,10 @@ if uploaded_file is not None:
     
     # Botón para procesar
     if st.button("🚀 Procesar Partitura", type="primary"):
+        # Limpiar historial anterior
+        if "attempt_history" in st.session_state:
+            st.session_state["attempt_history"] = []
+        
         with st.spinner("Subiendo archivo y iniciando procesamiento..."):
             try:
                 # Preparar archivo para envío
@@ -99,24 +103,109 @@ if uploaded_file is not None:
         status_placeholder = st.empty()
         progress_placeholder = st.empty()
         
-        # Polling del estado
-        max_attempts = 300  # 5 minutos máximo (1 segundo por intento)
+        # Contador de intentos y estadísticas
+        col_stats1, col_stats2, col_stats3 = st.columns(3)
+        with col_stats1:
+            attempts_placeholder = st.empty()
+        with col_stats2:
+            time_placeholder = st.empty()
+        with col_stats3:
+            elapsed_placeholder = st.empty()
+        
+        # Historial de consultas
+        st.markdown("### 📝 Historial de Consultas (cada 3 minutos)")
+        history_placeholder = st.empty()
+        history_container = history_placeholder.container()
+        
+        # Inicializar historial en session_state si no existe
+        if "attempt_history" not in st.session_state:
+            st.session_state["attempt_history"] = []
+        
+        # Mostrar información sobre el intervalo de polling
+        st.info(f"ℹ️ Consultando el estado cada 3 minutos. Próxima consulta en aproximadamente 3 minutos.")
+        
+        # Polling del estado (cada 3 minutos para reducir carga)
+        polling_interval = 180  # 3 minutos en segundos
+        max_time_seconds = 2400  # 40 minutos máximo
+        max_attempts = max_time_seconds // polling_interval  # ~13 intentos
         attempt = 0
+        start_time = time.time()
         
         while attempt < max_attempts:
             try:
-                response = requests.get(f"{API_URL}/api/omr/status/{job_id}")
+                attempt += 1
+                current_time = time.time()
+                elapsed_time = current_time - start_time
+                
+                # Actualizar contador de intentos
+                attempts_placeholder.metric("🔄 Consultas", f"{attempt} / {max_attempts}")
+                time_placeholder.metric("⏱️ Tiempo transcurrido", f"{elapsed_time/60:.1f} min")
+                remaining_time = max(0, max_time_seconds - elapsed_time)
+                elapsed_placeholder.metric("⏳ Tiempo restante (est.)", f"{remaining_time/60:.1f} min")
+                
+                # Agregar consulta al historial antes de la petición
+                attempt_timestamp = time.strftime("%H:%M:%S")
+                hist_entry = {
+                    "intento": attempt,
+                    "timestamp": attempt_timestamp,
+                    "tiempo_transcurrido": f"{elapsed_time/60:.1f} min",
+                    "estado": "consultando...",
+                    "status_code": None
+                }
+                st.session_state["attempt_history"].append(hist_entry)
+                
+                # Hacer la petición
+                response = requests.get(f"{API_URL}/api/omr/status/{job_id}", timeout=5)
+                
+                # Actualizar el último intento con la respuesta
+                if st.session_state["attempt_history"]:
+                    st.session_state["attempt_history"][-1]["status_code"] = response.status_code
                 
                 if response.status_code == 200:
                     status_data = response.json()
                     status = status_data["status"]
                     
-                    # Mostrar estado
+                    # Actualizar estado en el historial
+                    if st.session_state["attempt_history"]:
+                        if status == "processing":
+                            st.session_state["attempt_history"][-1]["estado"] = "🔄 procesando"
+                        elif status == "pending":
+                            st.session_state["attempt_history"][-1]["estado"] = "⏳ pendiente"
+                        elif status == "completed":
+                            st.session_state["attempt_history"][-1]["estado"] = "✅ completado"
+                        elif status == "failed":
+                            st.session_state["attempt_history"][-1]["estado"] = "❌ fallido"
+                        else:
+                            st.session_state["attempt_history"][-1]["estado"] = status
+                else:
+                    # Si la respuesta no es 200, actualizar el historial con el error
+                    if st.session_state["attempt_history"]:
+                        st.session_state["attempt_history"][-1]["estado"] = f"❌ HTTP {response.status_code}"
+                
+                # Mostrar historial actualizado (últimos 15 intentos)
+                with history_container:
+                    recent_history = st.session_state["attempt_history"][-15:]  # Últimos 15
+                    # Mostrar en orden inverso (más reciente primero)
+                    for hist_item in reversed(recent_history):
+                        estado_icon = hist_item.get("estado", "❓ desconocido")
+                        status_code = hist_item.get("status_code", "N/A")
+                        st.markdown(
+                            f"**Consulta #{hist_item['intento']}** | "
+                            f"🕐 {hist_item['timestamp']} | "
+                            f"⏱️ {hist_item['tiempo_transcurrido']} | "
+                            f"Estado: {estado_icon} | "
+                            f"HTTP: {status_code}"
+                        )
+                
+                # Mostrar estado solo si la respuesta fue exitosa
+                if response.status_code == 200:
+                    status = status_data["status"]
+                    
                     if status == "pending":
                         status_placeholder.info("⏳ Esperando en cola...")
                         progress_placeholder.progress(0.1)
                     elif status == "processing":
-                        status_placeholder.warning("🔄 Procesando con OEMER... (esto puede tardar 3-5 minutos)")
+                        status_placeholder.warning("🔄 Procesando con OEMER... (esto puede tardar 10-30 minutos en laptops)")
                         progress_placeholder.progress(0.5)
                     elif status == "completed":
                         status_placeholder.success("✅ Procesamiento completado!")
@@ -185,15 +274,30 @@ if uploaded_file is not None:
                         
                         break
                 
-                time.sleep(2)  # Esperar 2 segundos antes del siguiente check
-                attempt += 1
+                time.sleep(polling_interval)  # Esperar 3 minutos antes del siguiente check
                 
             except Exception as e:
+                # Actualizar error en el historial
+                if st.session_state["attempt_history"]:
+                    st.session_state["attempt_history"][-1]["estado"] = f"❌ error: {str(e)[:50]}"
+                    st.session_state["attempt_history"][-1]["error"] = str(e)
+                
+                # Mostrar historial actualizado incluso con error
+                recent_history = st.session_state["attempt_history"][-15:]
+                history_text = ""
+                for hist_item in reversed(recent_history):
+                    estado_icon = hist_item.get("estado", "❓ desconocido")
+                    status_code = hist_item.get("status_code", "N/A")
+                    history_text += f"**Consulta #{hist_item['intento']}** | 🕐 {hist_item['timestamp']} | ⏱️ {hist_item['tiempo_transcurrido']} | Estado: {estado_icon} | HTTP: {status_code}\n\n"
+                
+                if history_text:
+                    history_placeholder.markdown(history_text)
+                
                 status_placeholder.error(f"❌ Error al verificar estado: {str(e)}")
                 break
         
         if attempt >= max_attempts:
-            status_placeholder.error("⏱️ Timeout: El procesamiento está tardando más de lo esperado")
+            status_placeholder.error("⏱️ Timeout: El procesamiento está tardando más de 40 minutos. En laptops lentas puede tardar hasta 30 minutos. Puedes verificar el estado manualmente usando el Job ID.")
 
 # Footer
 st.markdown("---")
