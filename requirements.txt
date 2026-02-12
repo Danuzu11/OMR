@@ -9,3 +9,5 @@ aiofiles
 python-dotenv
 requests
 pdf2image
+opencv-python
+music21

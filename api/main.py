@@ -4,12 +4,22 @@ API FastAPI para procesamiento OMR
 import os
 import sys
 import shutil
+import logging
 from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
+
+# MEJORA: logging básico (sin DB) para depuración y auditoría
+logging.basicConfig(
+    level=logging.INFO,
+    filename="omr.log",
+    filemode="a",
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+log = logging.getLogger("omr.api")
 
 # Asegurar que el directorio raíz esté en el path para imports
 project_root = Path(__file__).parent.parent
@@ -50,8 +60,10 @@ def process_omr_background(
     deskew: bool
 ):
     """Función para procesar OMR en background"""
+    # MEJORA: log inicio del job
+    log.info("Job %s iniciado: file=%s deskew=%s", job_id, file_path, deskew)
     processor.update_job(job_id, status="processing")
-    
+
     result = processor.process_image(
         file_path=file_path,
         job_id=job_id,
@@ -59,21 +71,24 @@ def process_omr_background(
         save_cache=save_cache,
         deskew=deskew
     )
-    
+
+    elapsed = result.get("processing_time")
     if result["success"]:
+        log.info("Job %s completado en %.2fs, musicxml=%s", job_id, elapsed, result.get("musicxml_path"))
         processor.update_job(
             job_id,
             status="completed",
             musicxml_path=result.get("musicxml_path"),
             visualization_path=result.get("visualization_path"),
-            processing_time=result.get("processing_time")
+            processing_time=elapsed
         )
     else:
+        log.warning("Job %s falló en %.2fs: %s", job_id, elapsed, result.get("error"))
         processor.update_job(
             job_id,
             status="failed",
             error=result.get("error"),
-            processing_time=result.get("processing_time")
+            processing_time=elapsed
         )
 
 
@@ -85,6 +100,7 @@ async def root():
         "version": "1.0.0",
         "endpoints": {
             "process": "POST /api/omr/process",
+            "completed": "GET /api/omr/completed",
             "status": "GET /api/omr/status/{job_id}",
             "result": "GET /api/omr/result/{job_id}",
             "download": "GET /api/omr/download/{job_id}/{file_type}"
@@ -154,6 +170,25 @@ async def process_omr(
         message="Procesamiento iniciado. Usa /api/omr/status/{job_id} para ver el estado.",
         status=ProcessingStatus.PENDING
     )
+
+
+# MEJORA: endpoint para listar jobs completados (evita 404 en frontend Reproducir Música)
+@app.get("/api/omr/completed")
+async def get_completed_jobs():
+    """Devuelve la lista de jobs completados con job_id y nombre para el reproductor."""
+    completed = []
+    for jid, job in processor.jobs.items():
+        if job.get("status") != "completed":
+            continue
+        fp = job.get("file_path")
+        name = Path(fp).stem if fp else jid
+        completed.append({
+            "job_id": jid,
+            "name": name,
+            "musicxml_path": job.get("musicxml_path"),
+            "visualization_path": job.get("visualization_path"),
+        })
+    return completed
 
 
 @app.get("/api/omr/status/{job_id}", response_model=OMRResult)
