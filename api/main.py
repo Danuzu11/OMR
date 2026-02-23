@@ -4,22 +4,11 @@ API FastAPI para procesamiento OMR
 import os
 import sys
 import shutil
-import logging
 from pathlib import Path
-from typing import Optional
 from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
-
-# MEJORA: logging básico (sin DB) para depuración y auditoría
-logging.basicConfig(
-    level=logging.INFO,
-    filename="omr.log",
-    filemode="a",
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
-log = logging.getLogger("omr.api")
 
 # Asegurar que el directorio raíz esté en el path para imports
 project_root = Path(__file__).parent.parent
@@ -45,50 +34,34 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Inicializar procesador
+# Inicializar procesador (salida en salida_omr/)
 processor = OMRProcessor(
     uploads_dir="uploads",
-    results_dir="results"
+    results_dir="salida_omr"
 )
 
 
-def process_omr_background(
-    job_id: str,
-    file_path: Path,
-    use_tf: bool,
-    save_cache: bool,
-    deskew: bool
-):
-    """Función para procesar OMR en background"""
-    # MEJORA: log inicio del job
-    log.info("Job %s iniciado: file=%s deskew=%s", job_id, file_path, deskew)
-    processor.update_job(job_id, status="processing")
-
-    result = processor.process_image(
-        file_path=file_path,
-        job_id=job_id,
-        use_tensorflow=use_tf,
-        save_cache=save_cache,
-        deskew=deskew
-    )
-
-    elapsed = result.get("processing_time")
-    if result["success"]:
-        log.info("Job %s completado en %.2fs, musicxml=%s", job_id, elapsed, result.get("musicxml_path"))
+def run_oemer_background(job_id: str):
+    """Ejecuta OEMER sobre la imagen preprocesada del job (en background)."""
+    print("[OMR] run_oemer iniciado para job", job_id)
+    result = processor.run_oemer(job_id)
+    elapsed = result.get("processing_time", 0)
+    if result.get("success"):
+        print("[OMR] Job", job_id, "OEMER completado en %.2fs" % elapsed)
         processor.update_job(
             job_id,
             status="completed",
             musicxml_path=result.get("musicxml_path"),
             visualization_path=result.get("visualization_path"),
-            processing_time=elapsed
+            processing_time=elapsed,
         )
     else:
-        log.warning("Job %s falló en %.2fs: %s", job_id, elapsed, result.get("error"))
+        print("[OMR] Job", job_id, "OEMER falló:", result.get("error"), file=sys.stderr)
         processor.update_job(
             job_id,
             status="failed",
             error=result.get("error"),
-            processing_time=elapsed
+            processing_time=elapsed,
         )
 
 
@@ -99,7 +72,9 @@ async def root():
         "message": "OMR Processing API",
         "version": "1.0.0",
         "endpoints": {
-            "process": "POST /api/omr/process",
+            "process": "POST /api/omr/process (guarda imagen preprocesada)",
+            "run_oemer": "POST /api/omr/run-oemer/{job_id} (pasar imagen a OEMER)",
+            "preprocessed_image": "GET /api/omr/preprocessed-image/{job_id}",
             "completed": "GET /api/omr/completed",
             "status": "GET /api/omr/status/{job_id}",
             "result": "GET /api/omr/result/{job_id}",
@@ -109,70 +84,84 @@ async def root():
 
 
 @app.post("/api/omr/process", response_model=OMRResponse)
-async def process_omr(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-    use_tensorflow: bool = False,
-    save_cache: bool = False,
-    deskew: bool = True
-):
+async def process_omr(file: UploadFile = File(...)):
     """
-    Endpoint para procesar una partitura
-    
-    Args:
-        file: Archivo PDF o imagen de partitura
-        use_tensorflow: Usar TensorFlow en lugar de Onnxruntime
-        save_cache: Guardar cache del modelo
-        deskew: Habilitar corrección de inclinación
+    Sube PDF o imagen y guarda la imagen preprocesada en imagen_preprocesada/<nombre>_<job_id>/.
+    No ejecuta OEMER. Para eso llama POST /api/omr/run-oemer/{job_id} cuando quieras.
     """
-    # Validar tipo de archivo
-    allowed_extensions = {'.pdf', '.png', '.jpg', '.jpeg', '.tiff', '.tif'}
+    allowed_extensions = {".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".tif"}
     file_ext = Path(file.filename).suffix.lower()
-    
     if file_ext not in allowed_extensions:
         raise HTTPException(
             status_code=400,
-            detail=f"Formato no soportado. Formatos permitidos: {', '.join(allowed_extensions)}"
+            detail="Formato no soportado. Permitidos: %s" % ", ".join(allowed_extensions),
         )
-    
-    # Guardar archivo subido
     uploads_dir = Path("uploads")
     uploads_dir.mkdir(exist_ok=True)
-    
-    # Sanitizar nombre de archivo para evitar problemas con caracteres especiales
-    safe_filename = "".join(c for c in file.filename if c.isalnum() or c in "._- ")
-    if not safe_filename:
-        safe_filename = "uploaded_file"
-        # Agregar extensión si existe
-        if file_ext:
-            safe_filename += file_ext
-    
+    safe_filename = "".join(c for c in file.filename if c.isalnum() or c in "._- ") or "uploaded_file"
+    if file_ext:
+        safe_filename += file_ext
     file_path = uploads_dir / safe_filename
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
-    
-    # Crear job
     job_id = processor.create_job(file_path)
-    
-    # Procesar en background
-    background_tasks.add_task(
-        process_omr_background,
-        job_id=job_id,
-        file_path=file_path,
-        use_tf=use_tensorflow,
-        save_cache=save_cache,
-        deskew=deskew
+    result = processor.save_preprocessed_image(file_path, job_id)
+    if not result.get("success"):
+        processor.update_job(job_id, status="failed", error=result.get("error"))
+        raise HTTPException(status_code=400, detail=result.get("error", "Error al guardar imagen"))
+    processor.update_job(
+        job_id,
+        status="image_ready",
+        preprocessed_image_path=result.get("preprocessed_image_path"),
+        preprocessed_folder=result.get("preprocessed_folder"),
     )
-    
     return OMRResponse(
         success=True,
         job_id=job_id,
-        message="Procesamiento iniciado. Usa /api/omr/status/{job_id} para ver el estado.",
-        status=ProcessingStatus.PENDING
+        message="Imagen preprocesada lista. Revisa la imagen y luego POST /api/omr/run-oemer/%s para pasar a OEMER." % job_id,
+        status=ProcessingStatus.IMAGE_READY,
     )
 
 
-# MEJORA: endpoint para listar jobs completados (evita 404 en frontend Reproducir Música)
+@app.post("/api/omr/run-oemer/{job_id}", response_model=OMRResponse)
+async def run_oemer(job_id: str, background_tasks: BackgroundTasks):
+    """Ejecuta OEMER sobre la imagen preprocesada del job. El job debe estar en estado image_ready."""
+    job = processor.get_job_status(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job no encontrado")
+    if job.get("status") != "image_ready":
+        raise HTTPException(
+            status_code=400,
+            detail='Job no tiene imagen lista. Estado actual: %s. Sube primero con POST /api/omr/process.' % job.get("status"),
+        )
+    background_tasks.add_task(run_oemer_background, job_id)
+    return OMRResponse(
+        success=True,
+        job_id=job_id,
+        message="OEMER iniciado. Usa GET /api/omr/status/%s para ver el estado." % job_id,
+        status=ProcessingStatus.PROCESSING,
+    )
+
+
+@app.get("/api/omr/preprocessed-image/{job_id}")
+async def get_preprocessed_image(job_id: str):
+    """Devuelve la imagen preprocesada del job (para verificar antes de pasar a OEMER)."""
+    job = processor.get_job_status(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job no encontrado")
+    path = job.get("preprocessed_image_path")
+    if not path:
+        raise HTTPException(status_code=404, detail="No hay imagen preprocesada para este job")
+    path_obj = Path(path)
+    if not path_obj.exists():
+        raise HTTPException(status_code=404, detail="Archivo de imagen no encontrado")
+    return FileResponse(
+        path=str(path_obj.resolve()),
+        media_type="image/png",
+        filename=path_obj.name,
+    )
+
+
 @app.get("/api/omr/completed")
 async def get_completed_jobs():
     """Devuelve la lista de jobs completados con job_id y nombre para el reproductor."""
@@ -204,8 +193,10 @@ async def get_status(job_id: str):
         status=ProcessingStatus(job["status"]),
         musicxml_path=job.get("musicxml_path"),
         visualization_path=job.get("visualization_path"),
+        preprocessed_image_path=job.get("preprocessed_image_path"),
+        preprocessed_folder=job.get("preprocessed_folder"),
         error=job.get("error"),
-        processing_time=job.get("processing_time")
+        processing_time=job.get("processing_time"),
     )
 
 

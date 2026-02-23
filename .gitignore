@@ -18,6 +18,8 @@ uploads/*
 !uploads/.gitkeep
 results/*
 !results/.gitkeep
+imagen_preprocesada/*
+!imagen_preprocesada/.gitkeep
 
 # IDE
 .vscode/

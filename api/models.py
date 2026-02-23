@@ -9,6 +9,7 @@ from enum import Enum
 class ProcessingStatus(str, Enum):
     """Estados del procesamiento"""
     PENDING = "pending"
+    IMAGE_READY = "image_ready"
     PROCESSING = "processing"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -35,6 +36,8 @@ class OMRResult(BaseModel):
     status: ProcessingStatus
     musicxml_path: Optional[str] = None
     visualization_path: Optional[str] = None
+    preprocessed_image_path: Optional[str] = None
+    preprocessed_folder: Optional[str] = None
     error: Optional[str] = None
     processing_time: Optional[float] = None
 
