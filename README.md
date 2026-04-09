@@ -20,6 +20,13 @@ python -m venv venv
 pip install -r requirements.txt
 ```
 
+**Solo CPU (sin GPU):** La API está configurada para usar siempre CPU. Si ves errores de `cublasLt64_12.dll` o CUDA al arrancar, fuerza el paquete solo CPU:
+
+```powershell
+pip uninstall onnxruntime-gpu -y
+pip install onnxruntime
+```
+
 ### 3. (Opcional) Instalar soporte para PDF
 
 Si quieres procesar PDFs, instala pdf2image:
@@ -128,14 +135,9 @@ OMR/
 └── salida_omr/             # Resultados (<nombre_pdf>_<job_id>/)
 ```
 
-## 🎵 Reproducir en SolfeusAIStudio (flujo manual)
+## 🎵 Reproducir en SolfeusAIStudio
 
-Los archivos finales se guardan en **`salida_omr/<job_id>/`** (MusicXML e imagen). Para ver y reproducir la partitura en SolfeusAIStudio con el enfoque tipo [Scan2Notes](https://klang.io/es/scan2notes/) (partitura original + audio):
-
-1. Copia **toda la carpeta** del job desde `OMR/salida_omr/<job_id>/` a `SolfeusAIStudio/SolfeusAIStudio/assets/<job_id>/`.
-2. En la app, ve a **Reproducir música**: la partitura aparecerá en la biblioteca con la imagen original y playback desde el MusicXML.
-
-No hace falta conectar la API de OMR a Solfeus; todo es copiar/pegar la carpeta en `assets`.
+Los archivos finales (MusicXML e imagen de visualización) se suben al procesar el PDF desde la app (Trigger + Supabase). En **Reproducir música** las partituras aparecen con la imagen desde el bucket `omr-visualization` de Supabase y playback desde el MusicXML.
 
 ## ⚠️ Notas Importantes
 

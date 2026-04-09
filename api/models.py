@@ -22,6 +22,11 @@ class OMRRequest(BaseModel):
     deskew: bool = True
 
 
+class RunOemerRequest(BaseModel):
+    """Opciones al ejecutar OEMER sobre imagen preprocesada."""
+    without_deskew: bool = False  # True = forzar --without-deskew (recomendado para PDFs limpios)
+
+
 class OMRResponse(BaseModel):
     """Respuesta de la API"""
     success: bool

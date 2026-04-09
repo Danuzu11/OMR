@@ -2,13 +2,13 @@
 <!DOCTYPE score-partwise  PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0">
   <work>
-    <work-title>Pollitos.pdf</work-title>
+    <work-title>Score.pdf</work-title>
   </work>
-  <movement-title>pollitos.pdf.musicxml</movement-title>
+  <movement-title>score.pdf.musicxml</movement-title>
   <identification>
     <creator type="composer">Transcribed by Oemer</creator>
     <encoding>
-      <encoding-date>2026-02-12</encoding-date>
+      <encoding-date>2026-03-21</encoding-date>
       <software>music21 v.9.9.1</software>
     </encoding>
   </identification>
@@ -22,11 +22,11 @@
     <score-part id="P1">
       <part-name>Piano</part-name>
       <part-abbreviation>Pno</part-abbreviation>
-      <score-instrument id="Iffe6d01b07812a05e00f130f65c26045">
+      <score-instrument id="I3315dad9d01e1836b70f3348f68c7f64">
         <instrument-name>Piano</instrument-name>
         <instrument-abbreviation>Pno</instrument-abbreviation>
       </score-instrument>
-      <midi-instrument id="Iffe6d01b07812a05e00f130f65c26045">
+      <midi-instrument id="I3315dad9d01e1836b70f3348f68c7f64">
         <midi-channel>1</midi-channel>
         <midi-program>1</midi-program>
       </midi-instrument>
@@ -797,9 +797,9 @@
           <alter>0</alter>
           <octave>3</octave>
         </pitch>
-        <duration>10080</duration>
+        <duration>20160</duration>
         <voice>2</voice>
-        <type>quarter</type>
+        <type>half</type>
         <stem>down</stem>
         <staff>2</staff>
       </note>
@@ -810,16 +810,10 @@
           <alter>0</alter>
           <octave>3</octave>
         </pitch>
-        <duration>10080</duration>
+        <duration>20160</duration>
         <voice>2</voice>
-        <type>quarter</type>
+        <type>half</type>
         <stem>down</stem>
-        <staff>2</staff>
-      </note>
-      <note>
-        <rest measure="yes" />
-        <duration>30240</duration>
-        <voice>2</voice>
         <staff>2</staff>
       </note>
       <note>
@@ -948,12 +942,6 @@
         <voice>2</voice>
         <type>half</type>
         <stem>down</stem>
-        <staff>2</staff>
-      </note>
-      <note>
-        <rest measure="yes" />
-        <duration>10080</duration>
-        <voice>2</voice>
         <staff>2</staff>
       </note>
       <note>

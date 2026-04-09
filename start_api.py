@@ -1,9 +1,15 @@
 """
-Script para iniciar la API OMR
+Script para iniciar la API OMR.
+Forzamos uso de CPU (nunca GPU) antes de cargar ningún módulo que use ONNX/CUDA.
 """
-import uvicorn
-import sys
 import os
+import sys
+
+# OBLIGATORIO: forzar CPU antes de que se importe onnxruntime/oemer
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+os.environ["ORT_USE_CUDA"] = "0"
+
+import uvicorn
 from pathlib import Path
 
 # Asegurar que estamos en el directorio correcto

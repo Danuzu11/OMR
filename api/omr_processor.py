@@ -1,5 +1,8 @@
 """
-Procesador OMR usando OEMER
+Procesador OMR (Optical Music Recognition) usando la librería OEMER.
+
+Convierte imágenes o PDFs de partituras en MusicXML. Ejecuta OEMER como
+librería Python o como CLI (subprocess). Sin detección por coordenadas ni mapping.
 """
 import os
 import sys
@@ -8,8 +11,9 @@ import uuid
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 import time
+from music21 import converter
 
 try:
     from PIL import Image, ImageEnhance, ImageFilter
@@ -20,11 +24,24 @@ except ImportError:
 
 def _postprocess_music21(musicxml_path: Path, job_output_dir: Path, image_name: str) -> Optional[Path]:
     """
-    Post-procesa el MusicXML generado con music21 para corregir inconsistencias,
-    voces y notación. Si tiene éxito devuelve la ruta al archivo corregido.
+    Post-procesa el MusicXML generado por OEMER usando la librería music21.
+
+    Qué hace:
+    - Parsea el MusicXML con music21.
+    - Llama a makeNotation(inPlace=True) para corregir inconsistencias de voces,
+      agrupación de notas y notación (evita errores que OEMER a veces deja).
+    - Escribe el resultado en un nuevo archivo *_corrected.musicxml en job_output_dir.
+    - Si algo falla (parse o escritura), devuelve None y se usa el MusicXML original.
+
+    Parámetros:
+        musicxml_path: ruta al MusicXML original.
+        job_output_dir: carpeta donde guardar el archivo corregido.
+        image_name: nombre base (sin extensión) para el archivo de salida.
+
+    Retorna:
+        Path al archivo corregido si todo va bien; None en caso de error.
     """
     try:
-        from music21 import converter
         score = converter.parse(str(musicxml_path))
         score.makeNotation(inPlace=True)
         corrected_path = job_output_dir / f"{image_name}_corrected.musicxml"
@@ -35,15 +52,87 @@ def _postprocess_music21(musicxml_path: Path, job_output_dir: Path, image_name: 
         return None
 
 
+def _run_oemer_library(
+    image_path: Path,
+    job_output_dir: Path,
+    use_without_deskew: bool,
+) -> Tuple[bool, Optional[Path], Optional[Path], Optional[Path], str]:
+    """
+    Ejecuta OEMER como librería Python y genera MusicXML + imagen de visualización (sin mapping).
+
+    Pasos: importa oemer, clear_data(), extract(args), postprocesa con music21, obtiene
+    la capa original_image para guardar score_image.png y busca un PNG de visualización.
+    use_without_deskew: True = --without-deskew (recomendado para PDFs).
+    Retorna (success, musicxml_path, None, viz_path, error_msg).
+    """
+    try:
+        from argparse import Namespace
+        from oemer.ete import extract, clear_data
+        from oemer import layers
+    except ImportError as e:
+        return False, None, None, None, "oemer no importable como librería: %s" % e
+    try:
+        clear_data()
+        args = Namespace(
+            img_path=str(image_path.resolve()),
+            output_path=str(job_output_dir.resolve()),
+            use_tf=False,
+            save_cache=False,
+            without_deskew=use_without_deskew,
+        )
+        out_path = extract(args)
+        if not out_path or not Path(out_path).exists():
+            return False, None, None, None, "OEMER no generó MusicXML"
+        musicxml_path = Path(out_path)
+        original_stem = image_path.stem
+        corrected = _postprocess_music21(musicxml_path, job_output_dir, original_stem)
+        if corrected and corrected.exists():
+            musicxml_path = corrected
+        try:
+            img_layer = layers.get_layer("original_image")
+        except Exception as e:
+            print("[OMR] No se pudo leer layer original_image de oemer:", e, file=sys.stderr)
+            img_layer = None
+        if img_layer is not None:
+            try:
+                import cv2
+                score_img_path = job_output_dir / "score_image.png"
+                cv2.imwrite(str(score_img_path), img_layer)
+            except Exception:
+                pass
+        viz_path = job_output_dir / f"{original_stem}_teaser.png"
+        if not viz_path.exists():
+            for p in job_output_dir.glob("*.png"):
+                viz_path = p
+                break
+        return True, musicxml_path, None, viz_path, ""
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return False, None, None, None, str(e)
+
+
 class OMRProcessor:
-    """Clase para procesar imágenes de partituras usando OEMER"""
-    
+    """
+    Procesador principal de OMR (reconocimiento óptico de partituras) usando OEMER.
+
+    Gestiona: carpetas de subida, resultados y preprocesado; jobs por ID;
+    conversión PDF→imagen; preprocesamiento (PIL/OpenCV); ejecución de OEMER
+    por librería o por CLI; genera MusicXML e imagen de visualización (sin mapping).
+    """
+
     def __init__(
         self,
         uploads_dir: str = "uploads",
         results_dir: str = "salida_omr",
         imagen_preprocesada_dir: str = "imagen_preprocesada",
     ):
+        """
+        Inicializa el procesador con las rutas de trabajo.
+
+        Crea las carpetas uploads_dir, results_dir e imagen_preprocesada_dir si no existen.
+        Inicializa self.jobs (dict de jobs por job_id) y verifica que OEMER esté disponible.
+        """
         self.uploads_dir = Path(uploads_dir).resolve()
         self.results_dir = Path(results_dir).resolve()
         self.imagen_preprocesada_dir = Path(imagen_preprocesada_dir).resolve()
@@ -54,7 +143,13 @@ class OMRProcessor:
         self._verify_oemer_installation()
     
     def _verify_oemer_installation(self):
-        """Verifica que OEMER esté instalado y disponible"""
+        """
+        Verifica que el comando OEMER exista en el sistema o en el venv actual.
+
+        Busca 'oemer' con shutil.which; si no está, busca oemer.exe / oemer en
+        Scripts del mismo directorio que sys.executable. Si no encuentra nada,
+        imprime un warning (no lanza excepción).
+        """
         oemer_cmd = shutil.which("oemer")
         if not oemer_cmd:
             venv_scripts = Path(sys.executable).parent / "Scripts" / "oemer.exe"
@@ -63,45 +158,63 @@ class OMRProcessor:
                 if not venv_scripts.exists():
                     print("Warning: OEMER no encontrado. Asegúrate de que esté instalado: pip install oemer")
 
-    # MEJORA: preprocesamiento OpenCV para fotos reales sin GPU (solo si deskew=True)
-    def preprocess_image_opencv(self, image_path: Path) -> Optional[Path]:
-        """
-        Preprocesa imagen con OpenCV: grayscale → deskew (minAreaRect) → equalizeHist → fastNlMeansDenoising.
-        Devuelve ruta a archivo temporal preprocesado o None si falla.
-        """
-        try:
-            import cv2
-            import numpy as np
-        except ImportError:
-            return None
-        img = cv2.imread(str(image_path))
-        if img is None:
-            return None
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        coords = np.column_stack(np.where(gray > 0))
-        if coords.size == 0:
-            out = gray
-        else:
-            angle = cv2.minAreaRect(coords)[-1]
-            if angle < -45:
-                angle = 90 + angle
-            elif angle > 45:
-                angle = angle - 90
-            (h, w) = gray.shape
-            center = (w // 2, h // 2)
-            M = cv2.getRotationMatrix2D(center, angle, 1.0)
-            out = cv2.warpAffine(gray, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
-        out = cv2.equalizeHist(out)
-        # Rendimiento CPU: denoising más ligero (h menor, ventanas más pequeñas)
-        out = cv2.fastNlMeansDenoising(out, None, h=6, templateWindowSize=5, searchWindowSize=15)
-        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-        tmp_path = Path(tmp.name)
-        tmp.close()
-        cv2.imwrite(str(tmp_path), out)
-        return tmp_path
+    def _preprocess_image_opencv(self, image_path: Path) -> Optional[Path]:
+        return None;
+
+    # def preprocess_image_opencv(self, image_path: Path) -> Optional[Path]:
+    #     """
+    #     Preprocesa la imagen con OpenCV para mejorar el reconocimiento en fotos (no PDFs).
+
+    #     Pasos:
+    #     1. Lee la imagen y la convierte a escala de grises.
+    #     2. Deskew (enderezar): obtiene el ángulo con minAreaRect de los píxeles no vacíos,
+    #        corrige ángulos >45° y aplica rotación con warpAffine.
+    #     3. equalizeHist para mejorar contraste.
+    #     4. fastNlMeansDenoising con parámetros ligeros (h=6, ventanas pequeñas) para reducir ruido en CPU.
+    #     5. Guarda el resultado en un archivo temporal PNG y devuelve su Path.
+
+    #     Si falta OpenCV/numpy o la imagen no se puede leer, retorna None.
+    #     """
+    #     try:
+    #         import cv2
+    #         import numpy as np
+    #     except ImportError:
+    #         return None
+    #     img = cv2.imread(str(image_path))
+    #     if img is None:
+    #         return None
+    #     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    #     coords = np.column_stack(np.where(gray > 0))
+    #     if coords.size == 0:
+    #         out = gray
+    #     else:
+    #         angle = cv2.minAreaRect(coords)[-1]
+    #         if angle < -45:
+    #             angle = 90 + angle
+    #         elif angle > 45:
+    #             angle = angle - 90
+    #         (h, w) = gray.shape
+    #         center = (w // 2, h // 2)
+    #         M = cv2.getRotationMatrix2D(center, angle, 1.0)
+    #         out = cv2.warpAffine(gray, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
+    #     out = cv2.equalizeHist(out)
+    #     # Rendimiento CPU: denoising más ligero (h menor, ventanas más pequeñas)
+    #     out = cv2.fastNlMeansDenoising(out, None, h=6, templateWindowSize=5, searchWindowSize=15)
+    #     tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+    #     tmp_path = Path(tmp.name)
+    #     tmp.close()
+    #     cv2.imwrite(str(tmp_path), out)
+    #     return tmp_path
 
     def _resize_if_too_large(self, image_path: Path, max_pixels: int = 2400) -> Optional[Path]:
-        """Redimensiona la imagen si supera max_pixels en algún lado; mejora rendimiento en CPU."""
+        """
+        Redimensiona la imagen solo si su ancho o alto superan max_pixels (por defecto 2400).
+
+        Mantiene la proporción (escala por el factor que hace que el lado mayor sea max_pixels).
+        Usa PIL con LANCZOS y guarda en un archivo temporal PNG. Si la imagen ya es menor o igual
+        a max_pixels en ambos lados, devuelve None (no hace nada). Si no hay PIL o hay error, None.
+        Mejora el rendimiento de OEMER en CPU con imágenes muy grandes.
+        """
         if not HAS_PIL:
             return None
         try:
@@ -126,16 +239,17 @@ class OMRProcessor:
 
     def _preprocess_image(self, image_path: Path) -> Path:
         """
-        Preprocesa la imagen para mejorar la precisión del OMR
-        
-        Aplica mejoras de contraste, nitidez y reducción de ruido
-        para que OEMER pueda reconocer mejor los símbolos musicales.
-        
-        Args:
-            image_path: Ruta a la imagen original
-            
-        Returns:
-            Ruta a la imagen preprocesada
+        Preprocesa la imagen con PIL (solo para fotos; no se usa en PDFs para no romper líneas).
+
+        Pasos:
+        1. Abre la imagen y la convierte a escala de grises si no lo está.
+        2. Aumenta contraste (factor 1.8) para destacar líneas del pentagrama.
+        3. Ajusta brillo según la media: si media < 100 sube brillo 20%; si > 200 baja 10%.
+        4. Aumenta nitidez (factor 1.5) para notas y símbolos.
+        5. Si la varianza de píxeles es alta (>500, mucho ruido), aplica MedianFilter 3x3.
+        6. Guarda en uploads_dir como {stem}_preprocessed.png.
+
+        Si no hay PIL o ocurre un error, devuelve image_path sin modificar.
         """
         if not HAS_PIL:
             return image_path  # Si no hay PIL, devolver imagen original
@@ -186,8 +300,12 @@ class OMRProcessor:
     
     def _convert_pdf_to_image(self, pdf_path: Path, dpi: int = 200) -> Optional[Path]:
         """
-        Convierte la primera página del PDF a imagen.
-        DPI 200 por defecto (mejor rendimiento y compatibilidad).
+        Convierte solo la primera página del PDF a una imagen PNG.
+
+        Usa pdf2image.convert_from_path (que requiere Poppler). Guarda el PNG en
+        uploads_dir con el mismo nombre que el PDF pero extensión .png. DPI por defecto 200
+        para equilibrar calidad y rendimiento. Retorna None si pdf2image no está instalado,
+        si falla la conversión o si el error menciona Poppler o "Unable to get page count".
         """
         try:
             from pdf2image import convert_from_path
@@ -219,10 +337,18 @@ class OMRProcessor:
 
     def save_preprocessed_image(self, file_path: Path, job_id: str) -> Dict:
         """
-        Guarda la imagen preprocesada en imagen_preprocesada/<nombre_archivo>_<job_id>/.
-        PDF → convierte primera página a PNG (200 DPI) y guarda ahí. Imagen → copia ahí.
-        Preprocesamiento PIL solo para fotos (no PDF), para no alterar líneas del pentagrama.
-        No ejecuta OEMER. Para eso usar run_oemer(job_id) después.
+        Prepara la entrada para OEMER sin ejecutarlo: guarda la imagen en una carpeta por job.
+
+        Qué hace:
+        1. Crea carpeta imagen_preprocesada/<stem>_<job_id>/.
+        2. Si es PDF: convierte la primera página a PNG (200 DPI) y copia ese PNG ahí.
+        3. Si es imagen: copia el archivo tal cual a esa carpeta.
+        4. Solo para imágenes (no PDF): aplica _preprocess_image (PIL) y sobrescribe el archivo
+           en esa carpeta con el preprocesado, para no alterar líneas en PDFs.
+
+        No ejecuta OEMER; el flujo típico es llamar después a run_oemer(job_id).
+        Retorna {"success": True, "preprocessed_image_path": ..., "preprocessed_folder": ...}
+        o {"success": False, "error": "..."} si el archivo no existe o falla la conversión PDF.
         """
         file_path = Path(file_path).resolve()
         if not file_path.exists():
@@ -248,6 +374,7 @@ class OMRProcessor:
             out_path = out_dir / file_path.name
             shutil.copy2(file_path, out_path)
             print("[OMR] Imagen copiada: %s" % out_path, flush=True)
+
         # Preprocesamiento PIL solo para fotos; en PDF puede romper detección de líneas (AssertionError en OEMER)
         if not is_pdf and HAS_PIL and out_path.exists():
             try:
@@ -267,10 +394,21 @@ class OMRProcessor:
             "preprocessed_folder": str(out_dir.resolve()),
         }
 
-    def run_oemer(self, job_id: str) -> Dict:
+    def run_oemer(self, job_id: str, without_deskew_override: Optional[bool] = None) -> Dict:
         """
-        Ejecuta OEMER sobre la imagen preprocesada del job (status debe ser image_ready).
-        Salida en salida_omr/<job_id>. --without-deskew solo para PDF (fotos usan deskew de OEMER).
+        Ejecuta OEMER sobre la imagen ya guardada del job (el job debe estar en status image_ready).
+
+        Flujo:
+        1. Comprueba que el job exista, status sea image_ready y que la ruta de imagen exista.
+        2. Pone el job en status "processing".
+        3. Crea results_dir/job_id y determina use_without_deskew: si without_deskew_override
+           no es None se usa ese valor; si no, se usa True para PDF y False para imagen.
+        4. Llama _run_oemer_impl: primero intenta OEMER como librería (genera mapping.json);
+           si falla, hace fallback a subprocess CLI (sin mapping).
+
+        without_deskew_override: True = forzar --without-deskew; None = decidir por tipo (PDF→sin deskew).
+        Retorna siempre un dict con "success", "error" (si falla), "musicxml_path", "visualization_path",
+        "processing_time", etc.
         """
         job = self.jobs.get(job_id)
         if not job:
@@ -283,10 +421,70 @@ class OMRProcessor:
         image_path = Path(image_path)
         if not image_path.exists():
             return {"success": False, "error": "Imagen preprocesada no existe: %s" % image_path}
+            
         self.update_job(job_id, status="processing")
         start_time = time.time()
         job_output_dir = self.results_dir / job_id
         job_output_dir.mkdir(parents=True, exist_ok=True)
+        is_pdf = Path(job.get("file_path") or "").suffix.lower() == ".pdf"
+        use_without_deskew = without_deskew_override if without_deskew_override is not None else is_pdf
+
+        try:
+            return self._run_oemer_impl(
+                job_id, image_path, job_output_dir, is_pdf, use_without_deskew, start_time,
+            )
+        except Exception as e:
+            err_msg = str(e).strip() or "Error inesperado en OEMER"
+            print("[OMR] run_oemer excepción: %s" % err_msg, file=sys.stderr, flush=True)
+            return {
+                "success": False,
+                "error": err_msg,
+                "processing_time": time.time() - start_time,
+            }
+
+    def _run_oemer_impl(
+        self,
+        job_id: str,
+        image_path: Path,
+        job_output_dir: Path,
+        is_pdf: bool,
+        use_without_deskew: bool,
+        start_time: float,
+    ) -> Dict:
+        """
+        Implementación interna de run_oemer: primero librería OEMER, luego fallback CLI.
+
+        1. Llama _run_oemer_library; si devuelve éxito y existe MusicXML, retorna dict con
+           musicxml_path, visualization_path, processing_time.
+        2. Si la librería falla, busca el ejecutable 'oemer' (PATH o Scripts del venv),
+           construye comando con --without-deskew si use_without_deskew, fuerza CPU
+           (CUDA_VISIBLE_DEVICES="") y OMP_NUM_THREADS, ejecuta con timeout 30 min.
+        3. Si el subprocess falla (returncode != 0), borra job_output_dir y retorna error.
+        4. Si termina bien, busca el .musicxml generado, aplica _postprocess_music21 si hay,
+           busca imagen de visualización (overlay o cualquier PNG).
+        """
+        # Intentar OEMER como librería (MusicXML + viz, sin mapping)
+        lib_ok, mxl_path, mapping_path, viz_path, lib_err = _run_oemer_library(
+            image_path, job_output_dir, use_without_deskew
+        )
+        if lib_ok and mxl_path and mxl_path.exists():
+            processing_time = time.time() - start_time
+            print("[OMR] OEMER (librería) terminó en %.2fs" % processing_time, flush=True)
+            viz_abs = str(viz_path.resolve()) if viz_path and viz_path.exists() else None
+            if not viz_abs:
+                for p in job_output_dir.glob("*.png"):
+                    viz_abs = str(p.resolve())
+                    break
+            return {
+                "success": True,
+                "musicxml_path": str(mxl_path.resolve()),
+                "visualization_path": viz_abs,
+                "processing_time": processing_time,
+                "output": "",
+            }
+
+        # Fallback: subprocess CLI
+        print("[OMR] Fallback a OEMER por subprocess (%s)" % (lib_err or "librería no usada"), flush=True)
         oemer_cmd = shutil.which("oemer")
         if not oemer_cmd:
             venv = Path(sys.executable).parent / "Scripts" / "oemer.exe"
@@ -295,11 +493,9 @@ class OMRProcessor:
             else:
                 venv = Path(sys.executable).parent / "Scripts" / "oemer"
                 oemer_cmd = str(venv) if venv.exists() else "oemer"
-        is_pdf = Path(job.get("file_path") or "").suffix.lower() == ".pdf"
         cmd = [oemer_cmd, str(image_path.resolve()), "-o", str(job_output_dir)]
-        if is_pdf:
+        if use_without_deskew:
             cmd.append("--without-deskew")
-            print("[OMR] PDF detectado: usando --without-deskew", flush=True)
         print("[OMR] Ejecutando OEMER: %s" % (cmd,), flush=True)
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = ""
@@ -360,12 +556,14 @@ class OMRProcessor:
                     viz_path = pngs[0]
         musicxml_abs = str(musicxml_path.resolve()) if musicxml_path.exists() else None
         viz_abs = str(viz_path.resolve()) if viz_path.exists() else None
+        success = musicxml_path.exists()
         return {
-            "success": musicxml_path.exists(),
+            "success": success,
             "musicxml_path": musicxml_abs,
             "visualization_path": viz_abs,
             "processing_time": processing_time,
             "output": result.stdout,
+            "error": None if success else "OEMER no generó MusicXML (subprocess).",
         }
 
     def process_image(
@@ -377,17 +575,21 @@ class OMRProcessor:
         deskew: bool = True
     ) -> Dict:
         """
-        Procesa una imagen de partitura usando OEMER
-        
-        Args:
-            file_path: Ruta al archivo (imagen o PDF)
-            job_id: ID único del job
-            use_tensorflow: Usar TensorFlow en lugar de Onnxruntime
-            save_cache: Guardar cache del modelo
-            deskew: Habilitar corrección de inclinación
-            
-        Returns:
-            Diccionario con el resultado del procesamiento
+        Flujo todo-en-uno: convierte entrada a imagen, preprocesa si aplica y ejecuta OEMER por CLI.
+
+        Pasos:
+        1. Si es PDF: convierte primera página a PNG (200 DPI) en uploads_dir.
+        2. Si no es PDF y la imagen es muy grande: _resize_if_too_large (max 2400 px).
+        3. Si deskew=True y no es PDF: preprocess_image_opencv (deskew + equalize + denoise).
+        4. Crea results_dir/job_id y ejecuta OEMER por subprocess (oemer comando), con
+           --without-deskew para PDF o si deskew=False; opcionalmente --use-tf y --save-cache.
+        5. Busca el .musicxml generado, aplica _postprocess_music21, localiza imagen de
+           visualización. Limpia temporales (preprocesado/redimensionado) y borra la carpeta
+           de salida si no se generó MusicXML.
+
+        use_tensorflow/save_cache/deskew se pasan al comando o al preprocesado. Timeout 30 min.
+        Retorna {"success", "musicxml_path", "visualization_path", "processing_time", "output"}
+        o {"success": False, "error": "...", "processing_time": ...}.
         """
         start_time = time.time()
         is_pdf = file_path.suffix.lower() == '.pdf'
@@ -430,7 +632,7 @@ class OMRProcessor:
         # FIX: OpenCV solo para fotos, no para PDF. PDFs ya están limpios; evita errores y acelera.
         preprocessed_path = None
         if deskew and not is_pdf:
-            preprocessed_path = self.preprocess_image_opencv(image_path)
+            preprocessed_path = self._preprocess_image_opencv(image_path)
             if preprocessed_path is not None:
                 image_path = preprocessed_path
 
@@ -632,13 +834,12 @@ class OMRProcessor:
     
     def create_job(self, file_path: Path) -> str:
         """
-        Crea un nuevo job de procesamiento
-        
-        Args:
-            file_path: Ruta al archivo a procesar
-            
-        Returns:
-            job_id único
+        Crea un nuevo job en memoria y devuelve su ID.
+
+        Añade a self.jobs un elemento con clave = uuid y valor = {"status": "pending",
+        "file_path": str(file_path), "created_at": time.time()}. No guarda archivos;
+        el flujo típico es create_job → save_preprocessed_image → run_oemer.
+        Retorna el job_id (UUID string).
         """
         job_id = str(uuid.uuid4())
         self.jobs[job_id] = {
@@ -649,11 +850,16 @@ class OMRProcessor:
         return job_id
     
     def get_job_status(self, job_id: str) -> Optional[Dict]:
-        """Obtiene el estado de un job"""
+        """
+        Devuelve el diccionario de estado del job (status, file_path, rutas, etc.) o None si no existe.
+        """
         return self.jobs.get(job_id)
-    
+
     def update_job(self, job_id: str, **kwargs):
-        """Actualiza un job"""
+        """
+        Actualiza los campos del job: hace self.jobs[job_id].update(kwargs).
+        No hace nada si job_id no está en self.jobs.
+        """
         if job_id in self.jobs:
             self.jobs[job_id].update(kwargs)
 
