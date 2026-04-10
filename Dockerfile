@@ -7,8 +7,10 @@ ENV PIP_NO_CACHE_DIR=1
 ENV CUDA_VISIBLE_DEVICES=
 ENV ORT_USE_CUDA=0
 
+# libgl1 → libGL.so.1 (opencv / oemer en contenedor headless)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \
+    libgl1 \
     libglib2.0-0 \
     libsm6 \
     libxext6 \
