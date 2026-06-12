@@ -1,5 +1,10 @@
 """
-Modelos Pydantic para la API OMR
+Modelos Pydantic compartidos entre rutas FastAPI y documentación OpenAPI (/docs).
+
+- ProcessingStatus: máquina de estados del job en memoria (OMRProcessor.jobs).
+- RunOemerRequest: cuerpo opcional de POST run-oemer.
+- OMRResponse: respuesta genérica con job_id + mensaje (process / run-oemer).
+- OMRResult: snapshot de un job para GET status (rutas en disco + error + tiempo).
 """
 from pydantic import BaseModel
 from typing import Optional
@@ -7,7 +12,7 @@ from enum import Enum
 
 
 class ProcessingStatus(str, Enum):
-    """Estados del procesamiento"""
+    """Estados del ciclo de vida de un job OMR (strings en JSON)."""
     PENDING = "pending"
     IMAGE_READY = "image_ready"
     PROCESSING = "processing"
@@ -15,20 +20,13 @@ class ProcessingStatus(str, Enum):
     FAILED = "failed"
 
 
-class OMRRequest(BaseModel):
-    """Modelo para solicitud de procesamiento"""
-    use_tensorflow: bool = False
-    save_cache: bool = False
-    deskew: bool = True
-
-
 class RunOemerRequest(BaseModel):
-    """Opciones al ejecutar OEMER sobre imagen preprocesada."""
-    without_deskew: bool = False  # True = forzar --without-deskew (recomendado para PDFs limpios)
+    """Opciones al lanzar OEMER; el cliente puede omitir el body (defaults)."""
+    without_deskew: bool = False  # True ≈ flag --without-deskew de OEMER (PDFs limpios)
 
 
 class OMRResponse(BaseModel):
-    """Respuesta de la API"""
+    """Respuesta estándar de acciones que crean o arrancan trabajo (process, run-oemer)."""
     success: bool
     job_id: Optional[str] = None
     message: str
@@ -36,7 +34,7 @@ class OMRResponse(BaseModel):
 
 
 class OMRResult(BaseModel):
-    """Resultado del procesamiento OMR"""
+    """Estado detallado de un job para polling (Trigger) o inspección manual."""
     job_id: str
     status: ProcessingStatus
     musicxml_path: Optional[str] = None
@@ -45,4 +43,3 @@ class OMRResult(BaseModel):
     preprocessed_folder: Optional[str] = None
     error: Optional[str] = None
     processing_time: Optional[float] = None
-

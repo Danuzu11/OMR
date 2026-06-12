@@ -55,85 +55,62 @@ La API estará disponible en: http://localhost:8000
 
 Documentación interactiva: http://localhost:8000/docs
 
-### Iniciar la interfaz de prueba
+## 📷 Flujo (integración SolfeusTrigger.dev)
 
-En otra terminal:
+1. **POST /api/omr/process** — Sube el PDF; primera página → PNG; job en `image_ready`.
+2. **POST /api/omr/run-oemer/{job_id}** — Arranca OEMER en background; estado `processing`.
+3. **GET /api/omr/status/{job_id}** — Polling hasta `completed` o `failed` (lo hace el worker Trigger).
+4. **GET /api/omr/download/...** — El worker descarga MusicXML y visualización y los sube a **Supabase**.
 
-```powershell
-# Activar entorno virtual si no está activo
-.\venv\Scripts\Activate.ps1
+## 📡 Endpoints expuestos
 
-# Ejecutar Streamlit
-streamlit run frontend_test/app.py
-o
-python -m streamlit run frontend_test/app.py
-```
+| Método | Ruta | Uso |
+|--------|------|-----|
+| POST | `/api/omr/process` | multipart `file` (PDF) |
+| POST | `/api/omr/run-oemer/{job_id}` | JSON opcional `{ "without_deskew": true }` |
+| GET | `/api/omr/status/{job_id}` | Estado del job |
+| GET | `/api/omr/download/{job_id}/musicxml` | Tras `completed` |
+| GET | `/api/omr/download/{job_id}/visualization` | Tras `completed` |
 
-La interfaz estará disponible en: http://localhost:8501
-
-## 📷 Flujo: imagen preprocesada y OEMER
-
-1. **Subir archivo** (POST /api/omr/process): Si es PDF se convierte la primera página a PNG (200 DPI); si es imagen se copia. Todo se guarda en `imagen_preprocesada/<nombre_archivo>_<job_id>/`. El job queda en estado `image_ready` (OEMER aún no se ejecuta).
-2. **Pasar a OEMER** (POST /api/omr/run-oemer/{job_id}): La API lanza en **background** una tarea que llama al ejecutable OEMER con esa imagen. OEMER es un proceso **síncrono**: la API espera hasta que termina (o hace timeout a 30 min). Mientras tanto el job está en `processing`; al acabar pasa a `completed` o `failed` y la salida (MusicXML + overlay) se guarda en **`salida_omr/<nombre_pdf>_<job_id>/`** (job_id es un ID corto de 5 caracteres).
-3. **Consulta de estado** (GET /api/omr/status/{job_id}): La interfaz Streamlit consulta este endpoint; si el estado es `processing`, espera 3 minutos y vuelve a consultar automáticamente hasta que OEMER termine o falle.
-
-## 📡 Endpoints de la API
-
-### POST /api/omr/process
-Sube y procesa una partitura.
-
-**Parámetros:**
-- `file`: Archivo (PDF, PNG, JPG, TIFF)
-- `use_tensorflow`: bool (opcional, default: false)
-- `save_cache`: bool (opcional, default: false)
-- `deskew`: bool (opcional, default: true)
-
-Los PDFs se convierten a imagen a **200 DPI** (mejor rendimiento y compatibilidad).
-
-**Respuesta:**
-```json
-{
-  "success": true,
-  "job_id": "uuid-del-job",
-  "message": "Procesamiento iniciado...",
-  "status": "pending"
-}
-```
-
-### GET /api/omr/status/{job_id}
-Obtiene el estado de un job.
-
-**Respuesta:**
-```json
-{
-  "job_id": "uuid",
-  "status": "completed",
-  "musicxml_path": "ruta/al/archivo.musicxml",
-  "visualization_path": "ruta/a/visualizacion.png",
-  "processing_time": 245.5
-}
-```
-
-### GET /api/omr/result/{job_id}
-Obtiene el resultado completo (incluye contenido del MusicXML).
-
-### GET /api/omr/download/{job_id}/{file_type}
-Descarga un archivo del resultado.
-- `file_type`: "musicxml" o "visualization"
-
-### GET /api/omr/completed
-Devuelve la lista de jobs completados (job_id, name, musicxml_path, visualization_path).
-
-## 📁 Estructura de Carpetas
+## 📁 Estructura de carpetas (v1.1 modular)
 
 ```
 OMR/
-├── api/                    # API FastAPI
-├── frontend_test/          # Interfaz Streamlit de prueba
-├── uploads/                # Archivos subidos (se crea automáticamente)
-├── imagen_preprocesada/    # Imágenes listas para OEMER (<nombre>_<job_id>/)
-└── salida_omr/             # Resultados (<nombre_pdf>_<job_id>/)
+├── api/
+│   ├── main.py             # App FastAPI (wiring)
+│   ├── routers/            # Rutas /api/omr/* (contrato Trigger)
+│   ├── services/           # Jobs + OMRProcessor facade
+│   ├── processing/         # Preprocesado, OEMER, MusicXML
+│   ├── config.py
+│   └── omr_processor.py    # Re-export compatibilidad
+├── tools/
+│   ├── run_concurrent_e2e.py   # Prueba 2 PDFs + polling
+│   └── sample_pdfs/            # PDFs locales de prueba
+├── Dockerfile
+├── start_api.py            # Dev; --with-e2e para E2E automático
+├── uploads/                # runtime
+├── imagen_preprocesada/    # runtime
+└── salida_omr/             # runtime (jobs)
 ```
+
+Cada carpeta bajo `api/` y `tools/` tiene su **README** con el objetivo del módulo.
+
+## 🧪 Pruebas E2E (2 partituras concurrentes)
+
+OEMER tarda **3–7 min** en CPU. El script hace polling cada 30 s:
+
+```powershell
+# Terminal 1 — API
+python start_api.py
+
+# Terminal 2 — E2E (coloca 2 PDF en tools/sample_pdfs/)
+python tools/run_concurrent_e2e.py
+
+# O todo junto:
+python start_api.py --with-e2e
+```
+
+Ver `tools/README.md` para opciones (`--poll-interval`, `--pdf`, etc.).
 
 ## 🎵 Reproducir en SolfeusAIStudio
 
@@ -142,10 +119,10 @@ Los archivos finales (MusicXML e imagen de visualización) se suben al procesar 
 ## ⚠️ Notas Importantes
 
 1. **Primera ejecución**: OEMER descargará los modelos automáticamente (~10 minutos)
-2. **GPU recomendada**: El procesamiento es mucho más rápido con GPU
-3. **Tiempo de procesamiento**: 3-5 minutos (GPU) o 10-15 minutos (CPU)
+2. **CPU**: Esta API fuerza CPU (sin GPU en servidor típico).
+3. **Tiempo de procesamiento**: en CPU suele ser varios minutos por partitura.
 4. **Formato de salida**: MusicXML (estándar para partituras)
-5. **Caché**: Por defecto la API no usa `--save-cache` (evita problemas en entornos sin GPU). Si quieres acelerar repeticiones sobre la misma imagen, puedes activar `save_cache` al procesar.
+5. Los archivos definitivos del producto viven en **Supabase**; este servicio solo procesa y sirve descargas temporales al worker.
 
 ## 🔧 Troubleshooting
 

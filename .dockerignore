@@ -13,3 +13,5 @@ env
 .DS_Store
 uploads
 salida_omr
+imagen_preprocesada
+mi_entorno

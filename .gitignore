@@ -13,13 +13,18 @@ ENV/
 *.db
 *.sqlite
 
-# Archivos subidos y resultados
+# Archivos subidos y resultados (runtime; no versionar salidas OMR)
 uploads/*
 !uploads/.gitkeep
 results/*
 !results/.gitkeep
 imagen_preprocesada/*
 !imagen_preprocesada/.gitkeep
+salida_omr/*
+!salida_omr/.gitkeep
+
+# Entorno local con nombre fijo del repo
+mi_entorno/
 
 # IDE
 .vscode/
@@ -33,4 +38,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# PDFs locales de prueba E2E (mantener README en sample_pdfs/)
+tools/sample_pdfs/*.pdf
 

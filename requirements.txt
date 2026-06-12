@@ -1,17 +1,21 @@
-fastapi
-uvicorn
-python-multipart
-oemer
-Pillow
-numpy
-streamlit
-aiofiles
-python-dotenv
-requests
-pdf2image
-opencv-python
-music21
-# Solo CPU: instalar onnxruntime (no onnxruntime-gpu). Si ves errores de cublasLt64_12.dll:
-#   pip uninstall onnxruntime-gpu
-#   pip install onnxruntime
+# --- API HTTP ---
+fastapi                    # Framework REST; expone /api/omr/* y OpenAPI en /docs
+uvicorn                    # Servidor ASGI que ejecuta la app FastAPI
+python-multipart          # Parsing de form-data (subida de PDF en /process)
+
+# --- Motor OMR ---
+oemer                      # Reconocimiento óptico; CLI y API Python interna
+Pillow                     # PIL: resize/contraste en preprocesado de imágenes
+numpy                      # Arrays numéricos (OpenCV / OEMER)
+opencv-python              # cv2: utilidades de imagen; OEMER importa cv2
+pdf2image                  # PDF → raster (requiere Poppler en el sistema / Docker)
+music21                    # Post-procesa MusicXML tras OEMER (makeNotation, etc.)
+
+# --- Utilidades ---
+aiofiles                   # I/O async opcional usado por dependencias / FastAPI
+python-dotenv              # Carga .env en desarrollo local
+requests                   # HTTP cliente si algún módulo lo usa en cadena
+
+# --- Inferencia ONNX (ua que se procesa con solo CPU en este proyecto) ---
+# Si aparece cublasLt / CUDA: pip uninstall onnxruntime-gpu && pip install onnxruntime
 onnxruntime
