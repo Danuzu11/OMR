@@ -88,3 +88,59 @@ class OMRProcessor:
                 "error": err_msg,
                 "processing_time": time.time() - start_time,
             }
+
+    def process_and_run_sync(self, file_path: Path, job_id: str) -> Dict:
+        """Full pipeline sync: preprocesado + OEMER. For single-call endpoint."""
+        step_start = time.time()
+
+        # Step 1: Preprocess
+        preprocess_result = self.save_preprocessed_image(file_path, job_id)
+        if not preprocess_result.get("success"):
+            self.update_job(job_id, status="failed", error=preprocess_result.get("error"))
+            return {
+                "success": False,
+                "error": preprocess_result.get("error", "Preprocesado falló"),
+                "stage": "preprocess",
+            }
+
+        self.update_job(
+            job_id,
+            status="image_ready",
+            preprocessed_image_path=preprocess_result.get("preprocessed_image_path"),
+            preprocessed_folder=preprocess_result.get("preprocessed_folder"),
+        )
+
+        # Step 2: Run OEMER
+        oemer_result = self.run_oemer(job_id)
+        total_time = time.time() - step_start
+
+        if oemer_result.get("success"):
+            self.update_job(
+                job_id,
+                status="completed",
+                musicxml_path=oemer_result.get("musicxml_path"),
+                visualization_path=oemer_result.get("visualization_path"),
+                processing_time=total_time,
+            )
+            return {
+                "success": True,
+                "job_id": job_id,
+                "status": "completed",
+                "musicxml_path": oemer_result.get("musicxml_path"),
+                "visualization_path": oemer_result.get("visualization_path"),
+                "processing_time": total_time,
+            }
+        else:
+            self.update_job(
+                job_id,
+                status="failed",
+                error=oemer_result.get("error", "OEMER falló"),
+                processing_time=total_time,
+            )
+            return {
+                "success": False,
+                "job_id": job_id,
+                "error": oemer_result.get("error", "OEMER falló"),
+                "stage": "oemer",
+                "processing_time": total_time,
+            }

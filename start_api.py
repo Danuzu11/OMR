@@ -24,6 +24,14 @@ from pathlib import Path
 project_root = Path(__file__).parent
 os.chdir(project_root)
 
+# Auto-patch oemer ONNX model for CPU (safe to run every time)
+try:
+    sys.path.insert(0, str(project_root))
+    from patch_onnx_cpu import main as _patch_main
+    _patch_main()
+except Exception as _patch_err:
+    print("[start_api] ONNX patch skipped: %s" % _patch_err)
+
 
 def _wait_for_api(port: int = 8000, timeout_sec: int = 120) -> bool:
     url = "http://127.0.0.1:%d/" % port
