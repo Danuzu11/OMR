@@ -26,6 +26,8 @@ project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
+from api.routers.compat import router as compat_router
+from api.routers.health import router as health_router
 from api.routers.omr import router as omr_router
 
 app = FastAPI(
@@ -42,6 +44,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(health_router)
+app.include_router(compat_router)
 app.include_router(omr_router)
 
 
@@ -52,6 +56,8 @@ async def root():
         "service": "omr-api",
         "version": "1.1.0",
         "docs": "/docs",
+        "health": "/health",
+        "models": "GET /v1/models",
         "endpoints": {
             "process": "POST /api/omr/process",
             "run_oemer": "POST /api/omr/run-oemer/{job_id}",

@@ -66,6 +66,8 @@ Documentación interactiva: http://localhost:8000/docs
 
 | Método | Ruta | Uso |
 |--------|------|-----|
+| GET | `/health` | Estado del servicio y de OEMER (`200 ok` / `503 degraded`) |
+| GET | `/v1/models` | Compatibilidad OpenAI (cualquier `/v1/*` responde `200`) |
 | POST | `/api/omr/process` | multipart `file` (PDF) |
 | POST | `/api/omr/run-oemer/{job_id}` | JSON opcional `{ "without_deskew": true }` |
 | GET | `/api/omr/status/{job_id}` | Estado del job |
